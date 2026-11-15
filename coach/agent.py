@@ -95,9 +95,9 @@ def invented_args(name, args, user_texts):
     return invented if name in TOOLS else []
 
 
-def make_client():
-    """用環境變數裡的 GEMINI_API_KEY 建立 client；沒有就回傳 None。"""
-    key = os.environ.get("GEMINI_API_KEY")
+def make_client(key=None):
+    """用使用者自備的 key（BYOK），沒有就用環境變數的 GEMINI_API_KEY；都沒有回傳 None。"""
+    key = key or os.environ.get("GEMINI_API_KEY")
     if not key:
         return None
     return genai.Client(api_key=key, http_options=types.HttpOptions(

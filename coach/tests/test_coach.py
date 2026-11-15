@@ -11,6 +11,7 @@ COACH = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(COACH))
 
 import agent  # noqa: E402
+import sheet_log  # noqa: E402
 import tools  # noqa: E402
 
 # 市價 104.10／淨值 103.76 是 11/2 實際跑出來的資料，p* 應該和 1102 文件一致
@@ -21,6 +22,18 @@ QUOTE = {"0050": {"name": "元大台灣50", "price": 104.10, "nav": 103.76, "nav
 @pytest.fixture(autouse=True)
 def fake_twse(monkeypatch):
     monkeypatch.setattr(tools, "fetch_twse", lambda: QUOTE)
+
+
+@pytest.fixture(autouse=True)
+def no_sheet(monkeypatch):
+    """測試不能真的寫進 Google Sheet；改成記在 SENT 裡檢查。"""
+    for name in ("SHEET_WEBHOOK_URL", "SHEET_TOKEN", "SESSION_LIMIT", "DAILY_LIMIT"):
+        monkeypatch.delenv(name, raising=False)
+    SENT.clear()
+    monkeypatch.setattr(sheet_log, "send_async", SENT.append)
+
+
+SENT = []
 
 
 def reply(part):
@@ -293,7 +306,7 @@ def test_app_connection_error_shows_message(monkeypatch):
         def generate_content(self, model, contents, config):
             raise httpx.ReadError("connection reset")
 
-    monkeypatch.setattr(agent, "make_client", lambda: Broken())
+    monkeypatch.setattr(agent, "make_client", lambda *a, **k: Broken())
     monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: False)
     at = AppTest.from_file(str(COACH / "app.py")).run()
     at.chat_input[0].set_value("0050 有溢價嗎").run()
@@ -308,9 +321,104 @@ def test_client_has_timeout(monkeypatch):
 
 def test_app_full_turn(monkeypatch):
     fake = FakeClient(call("check_premium", code="0050"), answer("溢價 0.33%"))
-    monkeypatch.setattr(agent, "make_client", lambda: fake)
+    monkeypatch.setattr(agent, "make_client", lambda *a, **k: fake)
     monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: False)
     at = AppTest.from_file(str(COACH / "app.py")).run()
     at.chat_input[0].set_value("0050 有溢價嗎").run()
     assert not at.exception
     assert at.chat_message[-1].markdown[0].value == "溢價 0.33%"
+
+
+def run_app(monkeypatch, client, *questions, key=None):
+    monkeypatch.setattr(agent, "make_client", lambda k=None: (client.used.append(k), client)[1])
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: False)
+    at = AppTest.from_file(str(COACH / "app.py")).run()
+    if key:
+        at.sidebar.text_input[0].set_value(key).run()
+    for q in questions:
+        at.chat_input[0].set_value(q).run()
+    assert not at.exception
+    return at
+
+
+def test_app_logs_each_turn_without_key(monkeypatch):
+    fake = FakeClient(call("check_premium", code="0050"), answer("溢價 0.33%"))
+    fake.used = []
+    run_app(monkeypatch, fake, "0050 有溢價嗎", key="my-secret-key")
+    assert len(SENT) == 1
+    row = SENT[0]
+    assert row["question"] == "0050 有溢價嗎" and row["answer"] == "溢價 0.33%"
+    assert "check_premium" in row["tools"] and row["own_key"] is True
+    assert "my-secret-key" not in str(row)
+    assert fake.used[-1] == "my-secret-key"
+
+
+def test_session_limit(monkeypatch):
+    monkeypatch.setenv("SESSION_LIMIT", "1")
+    fake = FakeClient(answer("好"))
+    fake.used = []
+    at = run_app(monkeypatch, fake, "一", "二")
+    assert "已經問了 1 題" in at.chat_message[-1].markdown[0].value
+    assert len(fake.seen) == 1
+
+
+def test_daily_limit_only_for_shared_key(monkeypatch):
+    monkeypatch.setenv("DAILY_LIMIT", "0")
+    fake = FakeClient(answer("好"))
+    fake.used = []
+    at = run_app(monkeypatch, fake, "一")
+    assert "額度用完" in at.chat_message[-1].markdown[0].value and not fake.seen
+    fake2 = FakeClient(answer("好"))
+    fake2.used = []
+    at = run_app(monkeypatch, fake2, "一", key="own")
+    assert at.chat_message[-1].markdown[0].value == "好"
+
+
+def test_build_record_fields():
+    trace = [{"type": "tool", "name": "margin_risk", "args": {"code": "0050", "leverage": 2}, "seconds": 1.0,
+              "result": {"error": "護欄：使用者沒有提供槓桿倍數。"}, "tokens": {"total": 100}, "blocked": True},
+             {"type": "answer", "seconds": 0.5, "tokens": {"total": 50}}]
+    row = sheet_log.build_record("abc", "q" * 3000, "a", trace, "m", "")
+    assert row["blocked"] is True and row["tokens"] == 150 and row["seconds"] == 1.5
+    assert "護欄" in row["errors"] and len(row["question"]) == sheet_log.MAX_TEXT + 1
+    assert row["own_key"] is False
+
+
+def test_send_posts_json_with_token(monkeypatch):
+    seen = {}
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"ok": true}'
+
+    def fake_urlopen(req, timeout):
+        seen["url"], seen["body"] = req.full_url, req.data.decode("utf-8")
+        return Resp()
+
+    monkeypatch.setenv("SHEET_WEBHOOK_URL", "https://example.test/exec")
+    monkeypatch.setenv("SHEET_TOKEN", "t0k")
+    monkeypatch.setattr(sheet_log.urllib.request, "urlopen", fake_urlopen)
+    assert sheet_log.send({"question": "0050"}) is True
+    assert seen["url"] == "https://example.test/exec" and '"token": "t0k"' in seen["body"]
+
+
+def test_send_without_url_or_on_failure(monkeypatch):
+    assert sheet_log.send({"q": 1}) is False
+    monkeypatch.setenv("SHEET_WEBHOOK_URL", "https://example.test/exec")
+
+    def boom(req, timeout):
+        raise TimeoutError
+
+    monkeypatch.setattr(sheet_log.urllib.request, "urlopen", boom)
+    assert sheet_log.send({"q": 1}) is False
+
+
+def test_now_is_taiwan_time():
+    from datetime import timedelta
+    assert tools.now_tw().utcoffset() == timedelta(hours=8)

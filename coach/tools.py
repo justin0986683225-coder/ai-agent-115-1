@@ -9,7 +9,7 @@ import ssl
 import statistics
 import time
 import urllib.request
-from datetime import date, datetime
+from datetime import datetime, timedelta, timezone
 
 URL = "https://mis.twse.com.tw/stock/data/all_etf.txt"
 HISTORY_URL = "https://www.twse.com.tw/exchangeReport/STOCK_DAY?response=json&date={ym}01&stockNo={code}"
@@ -31,6 +31,11 @@ TRADING_DAYS = 252
 MAX_DAILY_MOVE = 0.11    # 對數報酬，略高於漲跌幅 10%
 Z_95 = 1.645             # 常態分配單尾 95%
 _closes_cache = {}       # 歷史資料一天只抓一次，證交所有頻率限制
+TAIPEI = timezone(timedelta(hours=8))  # 部署到雲端時主機是 UTC，時間一律用台灣時間
+
+
+def now_tw():
+    return datetime.now(TAIPEI)
 
 
 def to_float(x):
@@ -53,10 +58,10 @@ def _get_json(url):
 
 def fetch_closes(code):
     """抓近幾個月的每日收盤價，由舊到新回傳 [(民國日期, 收盤價), ...]；同一天重複查用快取。"""
-    key = (code, date.today())
+    key = (code, now_tw().date())
     if key in _closes_cache:
         return _closes_cache[key]
-    today = date.today()
+    today = now_tw().date()
     closes = []
     for back in range(HISTORY_MONTHS - 1, -1, -1):
         months = today.year * 12 + today.month - 1 - back
@@ -71,7 +76,7 @@ def fetch_closes(code):
 
 def market_note(now=None):
     """非交易時段回傳提醒（沒有扣掉國定假日）；盤中回傳 None。"""
-    now = now or datetime.now()
+    now = now or now_tw()
     if now.weekday() < 5 and "09:00" <= now.strftime("%H:%M") <= "13:30":
         return None
     return "現在不是台股交易時段，這是最後一筆資料，不是即時價格"
@@ -173,7 +178,7 @@ def compare_channels(code, amount, years, discount=1.0, min_fee=1.0, method="act
               "saving_pct": round(saving * 100, 3), "saving_twd": round(amount * saving),
               "cost_method": "只算費用率" if method == "low" else "實際報酬差",
               "fee_data_date": "115/9/30"}
-    if prem > p_star and datetime.now().strftime("%H:%M") >= FEEDER_CUTOFF:
+    if prem > p_star and now_tw().strftime("%H:%M") >= FEEDER_CUTOFF:
         result["warning"] = f"基富通單筆今天 {FEEDER_CUTOFF} 已截止，現在下單會用下一營業日淨值，到時溢價可能不一樣"
     return result
 
