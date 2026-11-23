@@ -8,3 +8,6 @@ drafts/
 .env
 __pycache__/
 .pytest_cache/
+
+# Claude Code 的暫存工作目錄
+.claude/worktrees/
