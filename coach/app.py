@@ -28,6 +28,8 @@ st.title("ETF 定期定額行為教練")
 st.caption("只提醒成本和風險，決定權在你。僅供課程學習，非投資建議。"
            "為了改進教練，你的問題和回答會匿名記錄在 Google Sheet；免費額度的對話也可能被 Google 用來改進產品，"
            "請不要輸入個人資料或帳戶資訊。")
+st.info("這是體驗版，只能查折溢價、比較買進管道、融資風險。完整功能（記住持股、明天的分批計畫、追高線、回測）"
+        "在 Claude skill 版，安裝方法見 [GitHub](https://github.com/justin0986683225-coder/ai-agent-115-1)。")
 
 with st.sidebar:
     st.markdown("**自備金鑰（選填）**")
