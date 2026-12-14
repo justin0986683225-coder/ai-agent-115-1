@@ -47,23 +47,33 @@ def to_float(x):
         return None
 
 
+RETRIES = 3              # 12/8～12/10 晚上 21:00 排程常逾時，多試幾次
+RETRY_WAIT = 5
+
+
 def _get_json(url):
     ctx = ssl.create_default_context()
     # 證交所憑證缺少 Subject Key Identifier，只關掉嚴格模式，仍會驗證憑證鏈與網域
     ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
     req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=10, context=ctx) as r:
-        return json.loads(r.read().decode("utf-8"))
+    for attempt in range(RETRIES):
+        try:
+            with urllib.request.urlopen(req, timeout=20, context=ctx) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except (OSError, ValueError):  # URLError、逾時都是 OSError
+            if attempt == RETRIES - 1:
+                raise
+            time.sleep(RETRY_WAIT * (attempt + 1))
 
 
-def fetch_closes(code):
+def fetch_closes(code, months=HISTORY_MONTHS):
     """抓近幾個月的每日收盤價，由舊到新回傳 [(民國日期, 收盤價), ...]；同一天重複查用快取。"""
-    key = (code, now_tw().date())
+    key = (code, now_tw().date()) if months == HISTORY_MONTHS else (code, now_tw().date(), months)
     if key in _closes_cache:
         return _closes_cache[key]
     today = now_tw().date()
     closes = []
-    for back in range(HISTORY_MONTHS - 1, -1, -1):
+    for back in range(months - 1, -1, -1):
         months = today.year * 12 + today.month - 1 - back
         rows = _get_json(HISTORY_URL.format(ym=f"{months // 12}{months % 12 + 1:02d}", code=code)).get("data") or []
         closes += [(r[0], to_float(r[6])) for r in rows if to_float(r[6])]

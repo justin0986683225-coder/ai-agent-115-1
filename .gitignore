@@ -11,3 +11,7 @@ __pycache__/
 
 # Claude Code 的暫存工作目錄
 .claude/worktrees/
+
+# 知識庫的 PDF 和索引（版權屬發行商，不進 repo）
+coach/kb/*.pdf
+coach/kb/index.json
